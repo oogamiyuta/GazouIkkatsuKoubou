@@ -1,0 +1,16 @@
+<Project>
+  <!-- Central Package Management(CPM)。バージョンはここで一元管理する。
+       画像処理は SkiaSharp(MITライセンス、Microsoft)を使う。
+       無料版(GPL-3.0)・有料版(EULA)とも利用可能。詳細は THIRD-PARTY-NOTICES.md。
+       推移的依存もピン留めする(CentralPackageTransitivePinningEnabled)。 -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="SkiaSharp" Version="4.159.0" />
+    <!-- 推移的依存のピン留め(SkiaSharp 4.159.0 が要求する版) -->
+    <PackageVersion Include="SkiaSharp.NativeAssets.Win32" Version="4.159.0" />
+    <PackageVersion Include="SkiaSharp.NativeAssets.macOS" Version="4.159.0" />
+  </ItemGroup>
+</Project>

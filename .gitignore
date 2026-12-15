@@ -1,0 +1,16 @@
+# .NET build output
+bin/
+obj/
+publish/
+*.user
+.vs/
+
+# Inno Setup output
+Installer/Output/
+
+# selftest output
+selftest-output/
+
+# OS / editor
+Thumbs.db
+Desktop.ini

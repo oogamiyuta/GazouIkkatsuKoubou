@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>GazouIkkatsuKoubou</RootNamespace>
+    <AssemblyName>GazouIkkatsuKoubou</AssemblyName>
+    <StartupObject>GazouIkkatsuKoubou.Program</StartupObject>
+    <MyType>Empty</MyType>
+    <OptionStrict>On</OptionStrict>
+    <OptionExplicit>On</OptionExplicit>
+    <OptionInfer>On</OptionInfer>
+    <Nullable>disable</Nullable>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <Product>画像一括工房 (無料版)</Product>
+    <Description>写真・画像をまとめてリサイズ・形式変換するWindowsツール「画像一括工房」無料版</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- バージョンは Directory.Packages.props(CPM)で管理 -->
+    <PackageReference Include="SkiaSharp" />
+  </ItemGroup>
+
+</Project>
