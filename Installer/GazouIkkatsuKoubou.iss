@@ -1,4 +1,4 @@
-; 画像一括工房 (無料版) Inno Setup スクリプト
+﻿; 画像一括工房 (無料版) Inno Setup スクリプト
 ; 先に build.ps1 で publish\ を作ってから、このファイルをコンパイルする。
 ; 動作には .NET 10 Desktop Runtime (x64) が必要。
 

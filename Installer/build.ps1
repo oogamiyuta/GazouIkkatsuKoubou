@@ -1,4 +1,4 @@
-# 画像一括工房 (無料版) publish手順
+﻿# 画像一括工房 (無料版) publish手順
 # 実行後、Inno Setupで GazouIkkatsuKoubou.iss をコンパイルするとインストーラーができる。
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
