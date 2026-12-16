@@ -17,6 +17,13 @@ Public Enum ResizeMode
     Percent = 4     ' 倍率(%)
 End Enum
 
+''' <summary>EXIFメタデータの扱い。無料版/有料版の両方で選べる。</summary>
+Public Enum MetadataMode
+    Keep = 0        ' 保持する(向きは画素へ適用し、タグは1へ書き換える)
+    StripGpsOnly = 1 ' GPSだけ削除し、撮影情報などは保持する
+    StripAll = 2    ' EXIFをすべて削除する
+End Enum
+
 ''' <summary>1回の変換に使う設定。無料版/有料版で共通。</summary>
 Public Class ImageProcessOptions
     Public Property Resize As ResizeMode = ResizeMode.LongEdge
@@ -28,16 +35,27 @@ Public Class ImageProcessOptions
     ''' <summary>JPEG/WebP の画質(1-100)。PNGでは使わない。</summary>
     Public Property Quality As Integer = 90
     ''' <summary>
-    ''' EXIFを削除する(有料版)。False のとき JPEG/PNG 間ではEXIFを保持する
+    ''' EXIFの扱い。Keep のとき JPEG/PNG 間ではEXIFを保持する
     ''' (向きは画素に適用済みのため、Orientationタグは1に書き換える)。
+    ''' StripGpsOnly はGPSだけを消して他を保持し、StripAll はすべて消す。
     ''' WebPへの変換ではEXIFは引き継がれない。
     ''' </summary>
-    Public Property StripExif As Boolean = False
+    Public Property Metadata As MetadataMode = MetadataMode.Keep
+
+    ''' <summary>旧コード互換。True は StripAll、False は Keep に対応する。</summary>
+    Public Property StripExif As Boolean
+        Get
+            Return Metadata = MetadataMode.StripAll
+        End Get
+        Set(value As Boolean)
+            Metadata = If(value, MetadataMode.StripAll, MetadataMode.Keep)
+        End Set
+    End Property
 
     Public Function Clone() As ImageProcessOptions
         Return New ImageProcessOptions With {
             .Resize = Resize, .ResizeValue = ResizeValue, .NoUpscale = NoUpscale,
-            .Format = Format, .Quality = Quality, .StripExif = StripExif}
+            .Format = Format, .Quality = Quality, .Metadata = Metadata}
     End Function
 End Class
 
@@ -50,6 +68,12 @@ Public Class ImageItem
     Public Property Height As Integer
     Public Property FileSize As Long
     Public Property LoadError As String = ""
+    ''' <summary>入力にEXIFがあるか(先頭部分の解析による)。</summary>
+    Public Property HasExif As Boolean
+    ''' <summary>入力のEXIFにGPS情報があるか。</summary>
+    Public Property HasGps As Boolean
+    ''' <summary>EXIF Orientation(1-8)。不明・無しは1。</summary>
+    Public Property Orientation As Integer = 1
 
     Public ReadOnly Property FileName As String
         Get
@@ -74,6 +98,56 @@ Public Class ProcessResult
     Public Property OutputWidth As Integer
     Public Property OutputHeight As Integer
     Public Property OutputSize As Long
+    ''' <summary>出力にEXIFが残っているか(書き出し後の検証結果)。</summary>
+    Public Property ExifPresentAfter As Boolean
+    ''' <summary>出力にGPSが残っているか(書き出し後の検証結果)。</summary>
+    Public Property GpsPresentAfter As Boolean
+    ''' <summary>選択したメタデータ方針どおりか検証できたか。</summary>
+    Public Property MetadataVerified As Boolean
+End Class
+
+''' <summary>ファイル/フォルダ収集の結果。読めなかったものは理由付きで残す。</summary>
+Public Class CollectResult
+    Public Property Items As New List(Of ImageItem)()
+    ''' <summary>アクセス拒否・ジャンクション等で飛ばしたパスと理由。</summary>
+    Public Property Skipped As New List(Of String)()
+    ''' <summary>画像が無くても出力先へ作る空フォルダ(相対パス)。</summary>
+    Public Property EmptyRelativeDirs As New List(Of String)()
+End Class
+
+''' <summary>一括変換の進捗通知。</summary>
+Public Class BatchProgress
+    Public Property Completed As Integer
+    Public Property Total As Integer
+    Public Property CurrentFile As String = ""
+    Public Property Succeeded As Integer
+    Public Property Failed As Integer
+    Public ReadOnly Property Percent As Integer
+        Get
+            If Total <= 0 Then Return 100
+            Return CInt(Math.Round(Completed * 100.0 / Total))
+        End Get
+    End Property
+End Class
+
+''' <summary>失敗した1件(失敗一覧・再実行用)。</summary>
+Public Class BatchFailure
+    Public Property Item As ImageItem
+    Public Property Message As String = ""
+End Class
+
+''' <summary>一括変換全体の結果。</summary>
+Public Class BatchResult
+    Public Property Results As New List(Of ProcessResult)()
+    Public Property Failures As New List(Of BatchFailure)()
+    Public Property Cancelled As Boolean
+    ''' <summary>キャンセル等で未処理のまま残った件数。</summary>
+    Public Property NotStarted As Integer
+    Public ReadOnly Property Succeeded As Integer
+        Get
+            Return Results.Where(Function(r) r.Success).Count()
+        End Get
+    End Property
 End Class
 
 Public Module ImageFormats

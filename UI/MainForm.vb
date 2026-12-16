@@ -6,7 +6,7 @@ Imports SkiaSharp
 
 ''' <summary>
 ''' 画像一括工房のメイン画面(無料版)。有料版はこの画面を継承し、
-''' ProPanel へ透かし/EXIF削除/フォルダ監視/プリセットの操作部を追加する。
+''' ProPanel へ透かし/フォルダ監視/プリセットの操作部を追加する。
 ''' </summary>
 Public Class MainForm
     Inherits Form
@@ -21,6 +21,11 @@ Public Class MainForm
     Private ReadOnly _noUpscale As New CheckBox()
     Private ReadOnly _format As New ComboBox()
     Private ReadOnly _quality As New NumericUpDown()
+    Private ReadOnly _metadata As New ComboBox()
+    Private ReadOnly _progressLabel As New Label()
+    Private ReadOnly _failureButton As New Button()
+    Private ReadOnly _emptyRelativeDirs As New List(Of String)()
+    Private _lastBatch As BatchResult
     Private ReadOnly _outputFolder As New TextBox()
     Private ReadOnly _log As New TextBox()
     Private ReadOnly _progress As New ProgressBar()
@@ -42,11 +47,13 @@ Public Class MainForm
         StartPosition = FormStartPosition.CenterScreen
         AllowDrop = True
         BuildLayout()
+        EnableDropRecursive(Me)
         LoadSettings()
         UpdateCount()
         LogMessage("画像ファイルやフォルダをドラッグ&ドロップしてください。元画像は上書きしません。")
+        LogMessage("EXIFは「保持する/GPSのみ削除/すべて削除」から選べます。削除時は出力後にGPSが残っていないか検証します。")
         If Not EditionGate.IsPro Then
-            LogMessage("無料版はEXIF(位置情報を含む)を保持します。EXIF削除・透かし入れ・フォルダ監視・プリセット保存は有料版の機能です。")
+            LogMessage("透かし入れ・フォルダ監視・プリセット保存は有料版の機能です。")
         End If
     End Sub
 
@@ -56,7 +63,7 @@ Public Class MainForm
     Protected Overridable Sub BuildProControls()
         ProPanel.Text = "有料版の機能"
         Dim label As New Label With {
-            .Text = "透かし入れ / EXIF削除 / フォルダ監視の自動処理 / プリセット保存は" &
+            .Text = "透かし入れ / フォルダ監視の自動処理 / プリセット保存は" &
                     "有料版(BOOTHで販売予定)で使えます。",
             .AutoSize = False, .Dock = DockStyle.Fill,
             .TextAlign = Drawing.ContentAlignment.MiddleLeft}
@@ -98,6 +105,7 @@ Public Class MainForm
         Dim clear As New Button With {.Text = "すべて外す", .AutoSize = True}
         AddHandler clear.Click, Sub()
                                     Items.Clear()
+                                    _emptyRelativeDirs.Clear()
                                     RefreshList()
                                     UpdateCount()
                                 End Sub
@@ -166,10 +174,24 @@ Public Class MainForm
         _cancelButton.Text = "中止"
         _cancelButton.AutoSize = True
         _cancelButton.Enabled = False
-        AddHandler _cancelButton.Click, Sub() _cancelSource?.Cancel()
+        AddHandler _cancelButton.Click,
+            Sub()
+                _cancelButton.Enabled = False
+                _cancelButton.Text = "中止中..."
+                LogMessage("中止を受け付けました。処理中の1件が終わり次第止まります。")
+                _cancelSource?.Cancel()
+            End Sub
         _progress.Width = 320
         _progress.Height = 22
-        runRow.Controls.AddRange({_runButton, _cancelButton, _progress})
+        _progressLabel.AutoSize = True
+        _progressLabel.Padding = New Padding(8, 6, 0, 0)
+        _progressLabel.Text = "待機中"
+        _failureButton.Text = "失敗一覧"
+        _failureButton.AutoSize = True
+        _failureButton.Enabled = False
+        AddHandler _failureButton.Click, AddressOf OnShowFailures
+        runRow.Controls.AddRange({_runButton, _cancelButton, _progress,
+                                  _progressLabel, _failureButton})
         bottom.Controls.Add(runRow, 0, 0)
         _log.Dock = DockStyle.Fill
         _log.Multiline = True
@@ -186,7 +208,7 @@ Public Class MainForm
     Private Function BuildSettingsPanel() As Control
         Dim box As New GroupBox With {.Text = "変換設定", .Dock = DockStyle.Fill}
         Dim table As New TableLayoutPanel With {
-            .Dock = DockStyle.Fill, .ColumnCount = 4, .RowCount = 4, .Padding = New Padding(6)}
+            .Dock = DockStyle.Fill, .ColumnCount = 4, .RowCount = 5, .Padding = New Padding(6)}
         table.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 92))
         table.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 45))
         table.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 92))
@@ -213,6 +235,11 @@ Public Class MainForm
         _quality.Value = 90
         _quality.Dock = DockStyle.Fill
 
+        _metadata.DropDownStyle = ComboBoxStyle.DropDownList
+        _metadata.Items.AddRange({"保持する", "GPSのみ削除", "すべて削除"})
+        _metadata.SelectedIndex = 0
+        _metadata.Dock = DockStyle.Fill
+
         _outputFolder.Dock = DockStyle.Fill
         Dim browse As New Button With {.Text = "参照...", .AutoSize = True}
         AddHandler browse.Click, AddressOf OnBrowseOutput
@@ -220,17 +247,22 @@ Public Class MainForm
         AddRow(table, 0, "リサイズ", _resizeMode, "値", _resizeValue)
         table.Controls.Add(_noUpscale, 1, 1)
         AddRow(table, 2, "出力形式", _format, "画質(1-100)", _quality)
+        Dim metadataNote As New Label With {
+            .Text = "削除時はGPS残留を検証", .AutoSize = True,
+            .Anchor = AnchorStyles.Left}
+        AddRow(table, 3, "EXIF", _metadata, "", metadataNote)
         Dim outLabel As New Label With {.Text = "出力先", .AutoSize = True,
                                         .Anchor = AnchorStyles.Left}
-        table.Controls.Add(outLabel, 0, 3)
-        table.Controls.Add(_outputFolder, 1, 3)
+        table.Controls.Add(outLabel, 0, 4)
+        table.Controls.Add(_outputFolder, 1, 4)
         table.SetColumnSpan(_outputFolder, 2)
-        table.Controls.Add(browse, 3, 3)
+        table.Controls.Add(browse, 3, 4)
 
         AddHandler _resizeMode.SelectedIndexChanged, Sub() UpdatePreviewInfo()
         AddHandler _resizeValue.ValueChanged, Sub() UpdatePreviewInfo()
         AddHandler _format.SelectedIndexChanged, Sub() UpdatePreviewInfo()
         AddHandler _noUpscale.CheckedChanged, Sub() UpdatePreviewInfo()
+        AddHandler _metadata.SelectedIndexChanged, Sub() UpdatePreviewInfo()
 
         box.Controls.Add(table)
         Return box
@@ -255,7 +287,8 @@ Public Class MainForm
             .ResizeValue = CInt(_resizeValue.Value),
             .NoUpscale = _noUpscale.Checked,
             .Format = CType(Math.Max(0, _format.SelectedIndex), OutputFormat),
-            .Quality = CInt(_quality.Value)}
+            .Quality = CInt(_quality.Value),
+            .Metadata = CType(Math.Max(0, _metadata.SelectedIndex), MetadataMode)}
         ApplyProOptions(options)
         Return options
     End Function
@@ -265,8 +298,9 @@ Public Class MainForm
         _resizeValue.Value = Math.Max(_resizeValue.Minimum,
                                       Math.Min(_resizeValue.Maximum, options.ResizeValue))
         _noUpscale.Checked = options.NoUpscale
-        _format.SelectedIndex = CInt(options.Format)
+        _format.SelectedIndex = Math.Max(0, Math.Min(3, CInt(options.Format)))
         _quality.Value = Math.Max(1, Math.Min(100, options.Quality))
+        _metadata.SelectedIndex = Math.Max(0, Math.Min(2, CInt(options.Metadata)))
         UpdatePreviewInfo()
     End Sub
 
@@ -288,6 +322,7 @@ Public Class MainForm
         _noUpscale.Checked = options.NoUpscale
         _format.SelectedIndex = Math.Max(0, Math.Min(3, CInt(options.Format)))
         _quality.Value = Math.Max(1, Math.Min(100, options.Quality))
+        _metadata.SelectedIndex = Math.Max(0, Math.Min(2, CInt(options.Metadata)))
         If settings.OutputFolder <> "" Then
             _outputFolder.Text = settings.OutputFolder
         Else
@@ -336,19 +371,28 @@ Public Class MainForm
     End Function
 
     Private Sub AddPaths(paths As IEnumerable(Of String))
-        Dim collected = ImageProcessor.CollectImages(paths)
+        Dim collected = ImageProcessor.CollectImagesDetailed(paths)
         Dim existing As New HashSet(Of String)(
             Items.Select(Function(i) i.FullPath), StringComparer.OrdinalIgnoreCase)
         Dim added = 0
-        For Each item In collected
+        For Each item In collected.Items
             If existing.Add(item.FullPath) Then
                 Items.Add(item)
                 added += 1
             End If
         Next
+        For Each relDir In collected.EmptyRelativeDirs
+            If Not _emptyRelativeDirs.Contains(relDir) Then _emptyRelativeDirs.Add(relDir)
+        Next
         RefreshList()
         UpdateCount()
-        LogMessage($"{added} 件追加しました(合計 {Items.Count} 件)。")
+        LogMessage($"{added} 件追加しました(合計 {Items.Count} 件)。サブフォルダ構造は出力先でも保ちます。")
+        For Each skipped In collected.Skipped.Take(10)
+            LogMessage($"飛ばしました: {skipped}")
+        Next
+        If collected.Skipped.Count > 10 Then
+            LogMessage($"ほか {collected.Skipped.Count - 10} 件を飛ばしました。")
+        End If
     End Sub
 
     Private Sub OnAddFiles(sender As Object, e As EventArgs)
@@ -432,8 +476,11 @@ Public Class MainForm
         Dim options = SnapshotOptions()
         Dim size = ImageProcessor.CalcOutputSize(item.Width, item.Height, options)
         Dim ext = ImageFormats.ExtensionFor(options.Format, item.FullPath)
+        Dim exifText = If(item.HasExif, "EXIFあり", "EXIFなし")
+        Dim gpsText = If(item.HasGps, "GPSあり", "GPSなし")
         _previewInfo.Text =
-            $"{item.FileName}  {item.Width} x {item.Height} -> {size.Width} x {size.Height} ({ext})"
+            $"{item.FileName}  {item.Width} x {item.Height} -> {size.Width} x {size.Height} ({ext})" &
+            $"  {exifText}/{gpsText}/向き{item.Orientation} -> EXIF:{ExifMetadata.ModeName(options.Metadata)}"
     End Sub
 
     Private Sub OnBrowseOutput(sender As Object, e As EventArgs)
@@ -472,52 +519,74 @@ Public Class MainForm
         Dim options = SnapshotOptions()
         Dim overlay = CreateOverlay()
         Dim targets = Items.ToList()
+        Dim emptyDirs = _emptyRelativeDirs.ToList()
         _running = True
         _runButton.Enabled = False
         _cancelButton.Enabled = True
+        _cancelButton.Text = "中止"
+        _failureButton.Enabled = False
         _cancelSource = New CancellationTokenSource()
         Dim token = _cancelSource.Token
         _progress.Minimum = 0
         _progress.Maximum = targets.Count
         _progress.Value = 0
-        LogMessage($"変換を開始します({targets.Count} 件 -> {outputRoot})。")
+        _progressLabel.Text = $"0/{targets.Count} (0%)"
+        LogMessage($"変換を開始します({targets.Count} 件 -> {outputRoot})。EXIF:{ExifMetadata.ModeName(options.Metadata)}")
 
-        Dim doneCount = 0
-        Dim failCount = 0
+        Dim batch As BatchResult = Nothing
+        Dim onProgress As Action(Of BatchProgress) =
+            Sub(progress)
+                BeginInvoke(
+                    Sub()
+                        _progress.Value = Math.Min(progress.Completed, _progress.Maximum)
+                        _progressLabel.Text =
+                            $"{progress.Completed}/{progress.Total} ({progress.Percent}%) " &
+                            $"成功{progress.Succeeded} 失敗{progress.Failed} {progress.CurrentFile}"
+                    End Sub)
+            End Sub
         Try
-            Await Task.Run(
-                Sub()
-                    For Each item In targets
-                        If token.IsCancellationRequested Then Exit For
-                        Dim result = ImageProcessor.ProcessFile(item, outputRoot, options, overlay)
-                        If result.Success Then
-                            doneCount += 1
-                            LogMessage($"完了: {item.FileName} -> {result.OutputPath} " &
-                                       $"({result.OutputWidth} x {result.OutputHeight}, {FormatBytes(result.OutputSize)})")
-                        Else
-                            failCount += 1
-                            LogMessage($"失敗: {item.FileName} - {result.Message}")
-                        End If
-                        Dim finished = doneCount + failCount
-                        BeginInvoke(Sub() _progress.Value = Math.Min(finished, _progress.Maximum))
-                    Next
-                End Sub)
+            batch = Await Task.Run(
+                Function() BatchRunner.RunBatch(targets, outputRoot, options, overlay,
+                                                token, onProgress, emptyDirs))
         Finally
             _running = False
             _runButton.Enabled = True
             _cancelButton.Enabled = False
+            _cancelButton.Text = "中止"
         End Try
 
-        If token.IsCancellationRequested Then
-            LogMessage($"中止しました(完了 {doneCount} 件、失敗 {failCount} 件)。")
-        Else
-            LogMessage($"すべて終わりました(完了 {doneCount} 件、失敗 {failCount} 件)。")
+        _lastBatch = batch
+        If batch IsNot Nothing Then
+            For Each result In batch.Results
+                If result.Success Then
+                    LogMessage($"完了: {Path.GetFileName(result.InputPath)} -> {result.OutputPath} " &
+                               $"({result.OutputWidth} x {result.OutputHeight}, {FormatBytes(result.OutputSize)}, " &
+                               $"EXIF:{If(result.ExifPresentAfter, "あり", "なし")}/GPS:{If(result.GpsPresentAfter, "あり", "なし")})")
+                Else
+                    LogMessage($"失敗: {Path.GetFileName(result.InputPath)} - {result.Message}")
+                End If
+            Next
+            _failureButton.Enabled = batch.Failures.Count > 0
+            _failureButton.Text = If(batch.Failures.Count > 0,
+                                     $"失敗一覧({batch.Failures.Count})", "失敗一覧")
+            _progressLabel.Text =
+                $"{batch.Results.Count}/{targets.Count} 成功{batch.Succeeded} 失敗{batch.Failures.Count}" &
+                If(batch.Cancelled, $" 中止(未処理{batch.NotStarted})", "")
+            If batch.Cancelled Then
+                LogMessage($"中止しました(完了 {batch.Succeeded} 件、失敗 {batch.Failures.Count} 件、未処理 {batch.NotStarted} 件)。")
+            Else
+                LogMessage($"すべて終わりました(完了 {batch.Succeeded} 件、失敗 {batch.Failures.Count} 件)。")
+            End If
+            If batch.Failures.Count > 0 Then
+                LogMessage("失敗分は「失敗一覧」から確認・コピー・再実行できます。")
+            End If
         End If
         SettingsStore.Save(AppSettings.FromOptions(options, outputRoot))
     End Sub
 
     ''' <summary>フォルダ監視(有料版)から1ファイルを現在の設定で処理する。</summary>
-    Protected Function ProcessWatchedFile(fullPath As String) As ProcessResult
+    Protected Function ProcessWatchedFile(fullPath As String,
+                                          Optional relativePath As String = Nothing) As ProcessResult
         Dim options As ImageProcessOptions = Nothing
         Dim overlay As Action(Of SKBitmap) = Nothing
         Dim outputRoot = ""
@@ -528,7 +597,8 @@ Public Class MainForm
                 outputRoot = OutputFolderText
             End Sub
         If InvokeRequired Then Invoke(readUi) Else readUi()
-        Dim item = ImageProcessor.Probe(fullPath, Path.GetFileName(fullPath))
+        Dim item = ImageProcessor.Probe(fullPath,
+            If(String.IsNullOrEmpty(relativePath), Path.GetFileName(fullPath), relativePath))
         Dim result = ImageProcessor.ProcessFile(item, outputRoot, options, overlay)
         If result.Success Then
             LogMessage($"監視: {item.FileName} -> {result.OutputPath}")
@@ -537,5 +607,55 @@ Public Class MainForm
         End If
         Return result
     End Function
+
+
+    ''' <summary>画面内のほぼ全コントロールでフォルダ/ファイルのドロップを受ける。</summary>
+    Private Sub EnableDropRecursive(control As Control)
+        If Not (TypeOf control Is TextBox OrElse TypeOf control Is NumericUpDown OrElse
+                TypeOf control Is ComboBox) Then
+            control.AllowDrop = True
+            AddHandler control.DragEnter, AddressOf HandleDragEnter
+            AddHandler control.DragDrop, AddressOf HandleDragDrop
+        End If
+        For Each child As Control In control.Controls
+            EnableDropRecursive(child)
+        Next
+    End Sub
+
+    Private Sub OnShowFailures(sender As Object, e As EventArgs)
+        If _lastBatch Is Nothing OrElse _lastBatch.Failures.Count = 0 Then
+            MessageBox.Show(Me, "失敗はありません。", "画像一括工房",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information)
+            Return
+        End If
+        Using dialog As New Form With {
+            .Text = $"失敗一覧({_lastBatch.Failures.Count} 件)",
+            .Width = 720, .Height = 420, .StartPosition = FormStartPosition.CenterParent}
+            Dim text As New TextBox With {
+                .Dock = DockStyle.Fill, .Multiline = True, .ReadOnly = True,
+                .ScrollBars = ScrollBars.Both, .WordWrap = False,
+                .Text = BatchRunner.FormatFailureList(_lastBatch)}
+            Dim buttons As New FlowLayoutPanel With {.Dock = DockStyle.Bottom, .Height = 44}
+            Dim copyButton As New Button With {.Text = "一覧をコピー", .AutoSize = True}
+            AddHandler copyButton.Click, Sub() Clipboard.SetText(text.Text)
+            Dim retryButton As New Button With {.Text = "失敗分だけ再実行", .AutoSize = True}
+            AddHandler retryButton.Click,
+                Sub()
+                    Dim failedItems = _lastBatch.Failures.Select(Function(f) f.Item).ToList()
+                    Items.Clear()
+                    Items.AddRange(failedItems)
+                    RefreshList()
+                    UpdateCount()
+                    dialog.Close()
+                    OnRun(Me, EventArgs.Empty)
+                End Sub
+            Dim closeButton As New Button With {.Text = "閉じる", .AutoSize = True}
+            AddHandler closeButton.Click, Sub() dialog.Close()
+            buttons.Controls.AddRange({copyButton, retryButton, closeButton})
+            dialog.Controls.Add(text)
+            dialog.Controls.Add(buttons)
+            dialog.ShowDialog(Me)
+        End Using
+    End Sub
 
 End Class

@@ -3,7 +3,7 @@ Imports System.Text
 
 ''' <summary>
 ''' EXIF(TIFFデータ)の抽出と埋め込み。JPEG(APP1)とPNG(eXIfチャンク)に対応する。
-''' 無料版は変換時にEXIFを保持し、有料版は StripExif で削除する。
+''' 無料版/有料版とも、保持・GPSのみ削除・すべて削除を選べる。
 ''' 向き(Orientation)は画素へ適用済みのため、保持時はタグを1に書き換え、
 ''' 画素数タグ(PixelXDimension/PixelYDimension)も出力寸法に合わせる。
 ''' 壊れたEXIFや未知の構造では例外を投げず、保持をあきらめて Nothing を返す。
@@ -42,6 +42,175 @@ Public Module ExifMetadata
     Public Function ContainsExif(data As Byte()) As Boolean
         Return ExtractTiff(data) IsNot Nothing
     End Function
+
+    ''' <summary>画像バイト列のEXIFにGPS情報があるか。</summary>
+    Public Function HasGps(data As Byte()) As Boolean
+        Dim tiff = ExtractTiff(data)
+        Return tiff IsNot Nothing AndAlso HasGpsInTiff(tiff)
+    End Function
+
+    ''' <summary>TIFF内にGPS IFD(緯度・経度など)があるか。</summary>
+    Public Function HasGpsInTiff(tiff As Byte()) As Boolean
+        Try
+            Dim little As Boolean
+            Dim ifd0 As Integer
+            If Not TryParseHeader(tiff, little, ifd0) Then Return False
+            Dim gpsOffset = FindPointerValue(tiff, ifd0, little, &H8825)
+            If gpsOffset <= 0 OrElse gpsOffset + 2 > tiff.Length Then Return False
+            Dim count = ReadU16(tiff, gpsOffset, little)
+            For i = 0 To count - 1
+                Dim entry = gpsOffset + 2 + i * 12
+                If entry + 12 > tiff.Length Then Exit For
+                Dim tag = ReadU16(tiff, entry, little)
+                If tag >= 0 AndAlso tag <= 31 Then Return True
+            Next
+            Return False
+        Catch
+            Return False
+        End Try
+    End Function
+
+    ''' <summary>EXIF Orientation(1-8)を読む。無ければ1。</summary>
+    Public Function ReadOrientation(tiff As Byte()) As Integer
+        Try
+            Dim little As Boolean
+            Dim ifd0 As Integer
+            If Not TryParseHeader(tiff, little, ifd0) Then Return 1
+            If ifd0 <= 0 OrElse ifd0 + 2 > tiff.Length Then Return 1
+            Dim count = ReadU16(tiff, ifd0, little)
+            For i = 0 To count - 1
+                Dim entry = ifd0 + 2 + i * 12
+                If entry + 12 > tiff.Length Then Exit For
+                If ReadU16(tiff, entry, little) = &H112 AndAlso
+                   ReadU16(tiff, entry + 2, little) = 3 Then
+                    Dim value = ReadU16(tiff, entry + 8, little)
+                    If value >= 1 AndAlso value <= 8 Then Return value
+                End If
+            Next
+        Catch
+        End Try
+        Return 1
+    End Function
+
+    ''' <summary>
+    ''' GPS IFDとその外部値データ、GPSポインタをゼロで潰した複製を返す。
+    ''' ポインタだけ消すと座標バイト列が残るため、実データも消す。
+    ''' 他のEXIF(撮影日時・機種名など)は保持する。
+    ''' </summary>
+    Public Function RemoveGps(tiff As Byte()) As Byte()
+        Dim copy = CType(tiff.Clone(), Byte())
+        Try
+            Dim little As Boolean
+            Dim ifd0 As Integer
+            If Not TryParseHeader(copy, little, ifd0) Then Return copy
+            If ifd0 <= 0 OrElse ifd0 + 2 > copy.Length Then Return copy
+            Dim count = ReadU16(copy, ifd0, little)
+            For i = 0 To count - 1
+                Dim entry = ifd0 + 2 + i * 12
+                If entry + 12 > copy.Length Then Exit For
+                If ReadU16(copy, entry, little) <> &H8825 Then Continue For
+                Dim gpsOffset = CInt(ReadU32(copy, entry + 8, little))
+                If gpsOffset > 0 AndAlso gpsOffset + 2 <= copy.Length Then
+                    Dim gpsCount = ReadU16(copy, gpsOffset, little)
+                    For j = 0 To gpsCount - 1
+                        Dim gpsEntry = gpsOffset + 2 + j * 12
+                        If gpsEntry + 12 > copy.Length Then Exit For
+                        Dim typeId = ReadU16(copy, gpsEntry + 2, little)
+                        Dim valueCount = ReadU32(copy, gpsEntry + 4, little)
+                        Dim byteCount = CLng(TypeSize(typeId)) * CLng(valueCount)
+                        If byteCount > 4 Then
+                            Dim valueOffset = CLng(ReadU32(copy, gpsEntry + 8, little))
+                            ZeroRange(copy, valueOffset, byteCount)
+                        End If
+                    Next
+                    ZeroRange(copy, gpsOffset, 2 + CLng(gpsCount) * 12 + 4)
+                End If
+                ZeroRange(copy, entry, 12)
+                Exit For
+            Next
+        Catch
+            ' 解析できないEXIFはそのまま返す(呼び出し側の検証で失敗になる)
+        End Try
+        Return copy
+    End Function
+
+    ''' <summary>
+    ''' 出力バイト列がメタデータ方針どおりか検証する。
+    ''' StripGpsOnly/StripAll でGPSが残れば不合格、StripAll でEXIFが残れば不合格。
+    ''' </summary>
+    Public Function VerifyMetadata(data As Byte(), mode As MetadataMode) As _
+        (Verified As Boolean, ExifPresent As Boolean, GpsPresent As Boolean)
+        Dim exifPresent = ContainsExif(data)
+        Dim gpsPresent = HasGps(data)
+        Dim verified As Boolean
+        Select Case mode
+            Case MetadataMode.StripAll
+                verified = Not exifPresent AndAlso Not gpsPresent
+            Case MetadataMode.StripGpsOnly
+                verified = Not gpsPresent
+            Case Else
+                verified = True
+        End Select
+        Return (verified, exifPresent, gpsPresent)
+    End Function
+
+    Public Function ModeName(mode As MetadataMode) As String
+        Select Case mode
+            Case MetadataMode.StripGpsOnly : Return "GPSのみ削除"
+            Case MetadataMode.StripAll : Return "すべて削除"
+            Case Else : Return "保持する"
+        End Select
+    End Function
+
+    Private Function TryParseHeader(tiff As Byte(), ByRef little As Boolean,
+                                    ByRef ifd0 As Integer) As Boolean
+        little = True
+        ifd0 = 0
+        If tiff Is Nothing OrElse tiff.Length < 8 Then Return False
+        If tiff(0) = AscW("I"c) AndAlso tiff(1) = AscW("I"c) Then
+            little = True
+        ElseIf tiff(0) = AscW("M"c) AndAlso tiff(1) = AscW("M"c) Then
+            little = False
+        Else
+            Return False
+        End If
+        If ReadU16(tiff, 2, little) <> 42 Then Return False
+        ifd0 = CInt(ReadU32(tiff, 4, little))
+        Return True
+    End Function
+
+    Private Function FindPointerValue(tiff As Byte(), ifdOffset As Integer,
+                                      little As Boolean, wantedTag As Integer) As Integer
+        If ifdOffset <= 0 OrElse ifdOffset + 2 > tiff.Length Then Return 0
+        Dim count = ReadU16(tiff, ifdOffset, little)
+        For i = 0 To count - 1
+            Dim entry = ifdOffset + 2 + i * 12
+            If entry + 12 > tiff.Length Then Exit For
+            If ReadU16(tiff, entry, little) = wantedTag Then
+                Return CInt(ReadU32(tiff, entry + 8, little))
+            End If
+        Next
+        Return 0
+    End Function
+
+    Private Function TypeSize(typeId As Integer) As Integer
+        Select Case typeId
+            Case 1, 2, 6, 7 : Return 1
+            Case 3, 8 : Return 2
+            Case 4, 9, 11 : Return 4
+            Case 5, 10, 12 : Return 8
+            Case Else : Return 1
+        End Select
+    End Function
+
+    Private Sub ZeroRange(data As Byte(), offset As Long, length As Long)
+        If offset < 0 OrElse length <= 0 Then Return
+        Dim start = CInt(Math.Min(offset, data.Length))
+        Dim finish = CInt(Math.Min(offset + length, data.Length))
+        For i = start To finish - 1
+            data(i) = 0
+        Next
+    End Sub
 
     ''' <summary>
     ''' 保持するTIFFの向きタグを1にし、画素数タグを出力寸法に合わせた複製を返す。
@@ -91,6 +260,15 @@ Public Module ExifMetadata
         Next
         If followExifPointer AndAlso exifIfd > 0 Then
             PatchIfd(data, exifIfd, little, outWidth, outHeight, False)
+        End If
+        If followExifPointer Then
+            Dim nextOffsetPos = offset + 2 + count * 12
+            If nextOffsetPos + 4 <= data.Length Then
+                Dim nextIfd = CInt(ReadU32(data, nextOffsetPos, little))
+                If nextIfd > 0 AndAlso nextIfd <> offset Then
+                    PatchIfd(data, nextIfd, little, outWidth, outHeight, False)
+                End If
+            End If
         End If
     End Sub
 
