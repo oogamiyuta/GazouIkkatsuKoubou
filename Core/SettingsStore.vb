@@ -10,19 +10,23 @@ Public Class AppSettings
     Public Property NoUpscale As Boolean = True
     Public Property Format As Integer = CInt(OutputFormat.KeepOriginal)
     Public Property Quality As Integer = 90
+    ''' <summary>EXIFの扱い(MetadataMode)。旧設定ファイルには無いため既定は保持。</summary>
+    Public Property Metadata As Integer = CInt(MetadataMode.Keep)
 
     Public Function ToOptions() As ImageProcessOptions
         Return New ImageProcessOptions With {
             .Resize = CType(Resize, ResizeMode), .ResizeValue = ResizeValue,
             .NoUpscale = NoUpscale, .Format = CType(Format, OutputFormat),
-            .Quality = Quality}
+            .Quality = Quality,
+            .Metadata = CType(Math.Max(0, Math.Min(2, Metadata)), MetadataMode)}
     End Function
 
     Public Shared Function FromOptions(options As ImageProcessOptions, outputFolder As String) As AppSettings
         Return New AppSettings With {
             .OutputFolder = outputFolder, .Resize = CInt(options.Resize),
             .ResizeValue = options.ResizeValue, .NoUpscale = options.NoUpscale,
-            .Format = CInt(options.Format), .Quality = options.Quality}
+            .Format = CInt(options.Format), .Quality = options.Quality,
+            .Metadata = CInt(options.Metadata)}
     End Function
 End Class
 

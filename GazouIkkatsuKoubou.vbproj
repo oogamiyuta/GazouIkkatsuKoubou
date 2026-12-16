@@ -13,9 +13,9 @@
     <OptionInfer>On</OptionInfer>
     <Nullable>disable</Nullable>
     <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
-    <Version>1.0.0</Version>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
-    <FileVersion>1.0.0.0</FileVersion>
+    <Version>1.1.0</Version>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
+    <FileVersion>1.1.0.0</FileVersion>
     <Product>画像一括工房 (無料版)</Product>
     <Description>写真・画像をまとめてリサイズ・形式変換するWindowsツール「画像一括工房」無料版</Description>
   </PropertyGroup>

@@ -1,6 +1,7 @@
 Imports System.IO
 Imports System.Security.Cryptography
 Imports System.Text
+Imports System.Threading
 Imports SkiaSharp
 
 ''' <summary>
@@ -23,7 +24,10 @@ Public Module SelfTestRunner
         TestCalcSize()
         TestResizeAndConvert(outputDir)
         TestExifPreserve(outputDir)
+        TestGpsModes(outputDir)
         TestOrientation(outputDir)
+        TestOrientationVariants(outputDir)
+        TestBatchAndStructure(outputDir)
         TestNoOverwrite(outputDir)
         TestCollect(outputDir)
         TestInvalidInput(outputDir)
@@ -323,7 +327,7 @@ Public Module SelfTestRunner
         Check("版 リサイズ可", EditionGate.CanResize)
         Check("版 形式変換可", EditionGate.CanConvertFormat)
         Check("版 透かしは有料版", Not EditionGate.CanWatermark)
-        Check("版 EXIF削除は有料版", Not EditionGate.CanStripExif)
+        Check("版 EXIF削除は無料版でも可", EditionGate.CanStripExif)
         Check("版 フォルダ監視は有料版", Not EditionGate.CanWatchFolder)
         Check("版 プリセットは有料版", Not EditionGate.CanUsePresets)
     End Sub
@@ -333,13 +337,234 @@ Public Module SelfTestRunner
         Dim settings As New AppSettings With {
             .OutputFolder = "C:\sample\output", .Resize = CInt(ResizeMode.Width),
             .ResizeValue = 1024, .NoUpscale = False,
-            .Format = CInt(OutputFormat.WebP), .Quality = 80}
+            .Format = CInt(OutputFormat.WebP), .Quality = 80,
+            .Metadata = CInt(MetadataMode.StripGpsOnly)}
         Check("設定 保存できる", SettingsStore.SaveTo(filePath, settings))
         Dim loaded = SettingsStore.LoadFrom(filePath)
         Check("設定 往復一致",
               loaded IsNot Nothing AndAlso loaded.OutputFolder = settings.OutputFolder AndAlso
               loaded.ResizeValue = 1024 AndAlso loaded.Quality = 80 AndAlso
-              loaded.Format = CInt(OutputFormat.WebP))
+              loaded.Format = CInt(OutputFormat.WebP) AndAlso
+              loaded.Metadata = CInt(MetadataMode.StripGpsOnly) AndAlso
+              loaded.ToOptions().Metadata = MetadataMode.StripGpsOnly)
+    End Sub
+
+    ''' <summary>GPS付きEXIF(TIFF)を作る。座標は架空の値。</summary>
+    Public Function MakeSampleTiffWithGps(orientation As Integer) As Byte()
+        Dim makeText = Encoding.ASCII.GetBytes("SampleCam" & ChrW(0))
+        ' 配置: header8 + IFD0(2+3*12+4=42) =50, Make10 ->60,
+        ' GPS IFD(2+4*12+4=54) ->114, 緯度rational24 ->138, 経度24 ->162
+        Using ms As New MemoryStream()
+            Dim w As New BinaryWriter(ms)
+            w.Write(Encoding.ASCII.GetBytes("II"))
+            w.Write(CUShort(42))
+            w.Write(CUInt(8))
+            w.Write(CUShort(3))
+            w.Write(CUShort(&H10F)) : w.Write(CUShort(2)) : w.Write(CUInt(makeText.Length))
+            w.Write(CUInt(50))
+            w.Write(CUShort(&H112)) : w.Write(CUShort(3)) : w.Write(CUInt(1))
+            w.Write(CUShort(orientation)) : w.Write(CUShort(0))
+            w.Write(CUShort(&H8825)) : w.Write(CUShort(4)) : w.Write(CUInt(1))
+            w.Write(CUInt(60))
+            w.Write(CUInt(0))
+            w.Write(makeText)
+            ' GPS IFD
+            w.Write(CUShort(4))
+            w.Write(CUShort(1)) : w.Write(CUShort(2)) : w.Write(CUInt(2))
+            w.Write(Encoding.ASCII.GetBytes("N" & ChrW(0))) : w.Write(CUShort(0))
+            w.Write(CUShort(2)) : w.Write(CUShort(5)) : w.Write(CUInt(3))
+            w.Write(CUInt(114))
+            w.Write(CUShort(3)) : w.Write(CUShort(2)) : w.Write(CUInt(2))
+            w.Write(Encoding.ASCII.GetBytes("E" & ChrW(0))) : w.Write(CUShort(0))
+            w.Write(CUShort(4)) : w.Write(CUShort(5)) : w.Write(CUInt(3))
+            w.Write(CUInt(138))
+            w.Write(CUInt(0))
+            ' 緯度 35度41分123.45秒(架空)、経度 139度46分54.321秒(架空)
+            For Each pair In {(35UI, 1UI), (41UI, 1UI), (12345UI, 100UI),
+                              (139UI, 1UI), (46UI, 1UI), (54321UI, 1000UI)}
+                w.Write(pair.Item1) : w.Write(pair.Item2)
+            Next
+            w.Flush()
+            Return ms.ToArray()
+        End Using
+    End Function
+
+    Private Sub TestGpsModes(outputDir As String)
+        Dim png = MakeSamplePng(320, 240)
+        Dim jpegPlain = ImageProcessor.ProcessBytes(png, "s.png", New ImageProcessOptions With {
+            .Resize = ResizeMode.None, .Format = OutputFormat.Jpeg})
+        Dim jpegGps = ExifMetadata.InjectTiff(jpegPlain, MakeSampleTiffWithGps(6))
+        Check("GPS 入力にGPSがある", ExifMetadata.HasGps(jpegGps))
+        Check("GPS 入力の向きは6",
+              ExifMetadata.ReadOrientation(ExifMetadata.ExtractTiff(jpegGps)) = 6)
+
+        ' 保持: GPSも残り、向きは画素適用で縦長、タグは1
+        Dim kept = ImageProcessor.ProcessBytes(jpegGps, "s.jpg", New ImageProcessOptions With {
+            .Resize = ResizeMode.None, .Format = OutputFormat.Jpeg,
+            .Metadata = MetadataMode.Keep})
+        Dim keptSize = DecodeSize(kept)
+        Check("GPS 保持ではGPSが残る", ExifMetadata.HasGps(kept))
+        Check("GPS 保持でも向き適用で縦長", keptSize.Width = 240 AndAlso keptSize.Height = 320,
+              $"({keptSize.Width}x{keptSize.Height})")
+        Check("GPS 保持EXIFの向きタグは1",
+              ExifMetadata.ReadOrientation(ExifMetadata.ExtractTiff(kept)) = 1)
+
+        ' GPSのみ削除: EXIF(Make)は残り、GPSと座標バイト列は残らない
+        Dim gpsStripped = ImageProcessor.ProcessBytes(jpegGps, "s.jpg", New ImageProcessOptions With {
+            .Resize = ResizeMode.None, .Format = OutputFormat.Jpeg,
+            .Metadata = MetadataMode.StripGpsOnly})
+        Check("GPS GPSのみ削除でGPSが消える", Not ExifMetadata.HasGps(gpsStripped))
+        Check("GPS GPSのみ削除でもEXIFは残る", ExifMetadata.ContainsExif(gpsStripped))
+        Check("GPS GPSのみ削除でもMakeは残る",
+              Encoding.ASCII.GetString(gpsStripped).Contains("SampleCam"))
+        Dim coordPattern = BitConverter.GetBytes(12345UI)
+        Check("GPS 座標バイト列も残らない", Not ContainsBytes(gpsStripped, coordPattern))
+        Dim verify = ExifMetadata.VerifyMetadata(gpsStripped, MetadataMode.StripGpsOnly)
+        Check("GPS 検証が合格する", verify.Verified AndAlso Not verify.GpsPresent)
+
+        ' すべて削除: EXIFもGPSも残らない(PNG出力でも)
+        Dim strippedPng = ImageProcessor.ProcessBytes(jpegGps, "s.jpg", New ImageProcessOptions With {
+            .Resize = ResizeMode.None, .Format = OutputFormat.Png,
+            .Metadata = MetadataMode.StripAll})
+        Check("GPS すべて削除(PNG)でEXIFなし", Not ExifMetadata.ContainsExif(strippedPng))
+        Check("GPS すべて削除(PNG)でGPSなし", Not ExifMetadata.HasGps(strippedPng))
+
+        ' ProbeでもGPS/向きが分かる
+        Dim dir = Path.Combine(outputDir, "gps-probe")
+        If Directory.Exists(dir) Then Directory.Delete(dir, True)
+        Directory.CreateDirectory(dir)
+        Dim gpsPath = Path.Combine(dir, "gps.jpg")
+        File.WriteAllBytes(gpsPath, jpegGps)
+        Dim item = ImageProcessor.Probe(gpsPath, "gps.jpg")
+        Check("GPS Probeで検出", item.HasExif AndAlso item.HasGps AndAlso item.Orientation = 6,
+              $"(exif={item.HasExif} gps={item.HasGps} orientation={item.Orientation})")
+        Check("GPS Probe寸法は向き適用後", item.Width = 240 AndAlso item.Height = 320,
+              $"({item.Width}x{item.Height})")
+    End Sub
+
+    Private Function ContainsBytes(data As Byte(), pattern As Byte()) As Boolean
+        For i = 0 To data.Length - pattern.Length
+            Dim match = True
+            For j = 0 To pattern.Length - 1
+                If data(i + j) <> pattern(j) Then match = False : Exit For
+            Next
+            If match Then Return True
+        Next
+        Return False
+    End Function
+
+    Private Sub TestOrientationVariants(outputDir As String)
+        Dim png = MakeSamplePng(320, 240)
+        Dim jpegPlain = ImageProcessor.ProcessBytes(png, "s.png", New ImageProcessOptions With {
+            .Resize = ResizeMode.None, .Format = OutputFormat.Jpeg})
+        For Each orientation In {3, 8}
+            Dim rotated = ExifMetadata.InjectTiff(jpegPlain, MakeSampleTiff(orientation))
+            Dim output = ImageProcessor.ProcessBytes(rotated, "s.jpg", New ImageProcessOptions With {
+                .Resize = ResizeMode.None, .Format = OutputFormat.Jpeg,
+                .Metadata = MetadataMode.StripAll})
+            Dim size = DecodeSize(output)
+            Dim expectedW = If(orientation = 8, 240, 320)
+            Dim expectedH = If(orientation = 8, 320, 240)
+            Check($"向き Orientation{orientation}の寸法",
+                  size.Width = expectedW AndAlso size.Height = expectedH,
+                  $"({size.Width}x{size.Height})")
+        Next
+    End Sub
+
+    Private Sub TestBatchAndStructure(outputDir As String)
+        Dim baseDir = Path.Combine(outputDir, "batch")
+        If Directory.Exists(baseDir) Then Directory.Delete(baseDir, True)
+        Dim root = Path.Combine(baseDir, "album")
+        Directory.CreateDirectory(Path.Combine(root, "sub"))
+        Directory.CreateDirectory(Path.Combine(root, "sub2"))
+        Directory.CreateDirectory(Path.Combine(root, "empty"))
+        File.WriteAllBytes(Path.Combine(root, "a.png"), MakeSamplePng(200, 100))
+        File.WriteAllBytes(Path.Combine(root, "sub", "b.png"), MakeSamplePng(120, 90))
+        File.WriteAllBytes(Path.Combine(root, "sub2", "b.png"), MakeSamplePng(80, 80))
+        File.WriteAllText(Path.Combine(root, "sub", "broken.png"), "not an image")
+        Dim hashBefore = HashOf(Path.Combine(root, "a.png"))
+
+        Dim collected = ImageProcessor.CollectImagesDetailed({root})
+        Check("構造 収集4件(壊れた画像含む)", collected.Items.Count = 4,
+              $"(count={collected.Items.Count})")
+        Check("構造 空フォルダを記録",
+              collected.EmptyRelativeDirs.Any(
+                  Function(d) d.Replace("\"c, "/"c) = "album/empty"))
+
+        Dim outRoot = Path.Combine(baseDir, "out")
+        Dim progressSeen As New List(Of BatchProgress)()
+        Dim batch = BatchRunner.RunBatch(
+            collected.Items, outRoot,
+            New ImageProcessOptions With {.Resize = ResizeMode.LongEdge, .ResizeValue = 100,
+                                          .Format = OutputFormat.Jpeg,
+                                          .Metadata = MetadataMode.StripAll},
+            Nothing, Threading.CancellationToken.None,
+            Sub(progress) progressSeen.Add(progress),
+            collected.EmptyRelativeDirs)
+        Check("構造 サブフォルダを保って出力",
+              File.Exists(Path.Combine(outRoot, "album", "a.jpg")) AndAlso
+              File.Exists(Path.Combine(outRoot, "album", "sub", "b.jpg")) AndAlso
+              File.Exists(Path.Combine(outRoot, "album", "sub2", "b.jpg")))
+        Check("構造 空フォルダも作る",
+              Directory.Exists(Path.Combine(outRoot, "album", "empty")))
+        Check("構造 同名でも別フォルダなら衝突しない", batch.Succeeded = 3,
+              $"(succeeded={batch.Succeeded})")
+        Check("失敗一覧 壊れた画像が1件", batch.Failures.Count = 1 AndAlso
+              batch.Failures(0).Item.FileName = "broken.png")
+        Check("失敗一覧 テキスト化",
+              BatchRunner.FormatFailureList(batch).Contains("broken.png"))
+        Check("進捗 最後は100%",
+              progressSeen.Count > 0 AndAlso progressSeen.Last().Percent = 100 AndAlso
+              progressSeen.Last().Completed = 4)
+        Check("進捗 単調に増える",
+              progressSeen.Zip(progressSeen.Skip(1),
+                               Function(a, b) b.Completed >= a.Completed).All(Function(x) x))
+        Check("構造 元画像は不変", HashOf(Path.Combine(root, "a.png")) = hashBefore)
+        Dim outSize = DecodeSize(File.ReadAllBytes(Path.Combine(outRoot, "album", "a.jpg")))
+        Check("構造 出力寸法100x50", outSize.Width = 100 AndAlso outSize.Height = 50,
+              $"({outSize.Width}x{outSize.Height})")
+
+        ' キャンセル: 1件終わった時点で止めると残りは未処理
+        Dim cancelItems = collected.Items.Where(Function(i) i.LoadError = "").ToList()
+        Using cts As New Threading.CancellationTokenSource()
+            Dim cancelledBatch = BatchRunner.RunBatch(
+                cancelItems, Path.Combine(baseDir, "out-cancel"),
+                New ImageProcessOptions With {.Resize = ResizeMode.None,
+                                              .Format = OutputFormat.Png},
+                Nothing, cts.Token,
+                Sub(progress)
+                    If progress.Completed >= 1 Then cts.Cancel()
+                End Sub)
+            Check("キャンセル 途中で止まる", cancelledBatch.Cancelled AndAlso
+                  cancelledBatch.Results.Count = 1 AndAlso cancelledBatch.NotStarted >= 1,
+                  $"(results={cancelledBatch.Results.Count} notStarted={cancelledBatch.NotStarted})")
+        End Using
+
+        ' 同名フォルダを2つ落としても相対パスが混ざらない
+        Dim rootX = Path.Combine(baseDir, "x", "album")
+        Dim rootY = Path.Combine(baseDir, "y", "album")
+        Directory.CreateDirectory(rootX)
+        Directory.CreateDirectory(rootY)
+        File.WriteAllBytes(Path.Combine(rootX, "one.png"), MakeSamplePng(40, 30))
+        File.WriteAllBytes(Path.Combine(rootY, "two.png"), MakeSamplePng(40, 30))
+        Dim both = ImageProcessor.CollectImagesDetailed({rootX, rootY})
+        Check("構造 同名フォルダは連番で区別",
+              both.Items.Count = 2 AndAlso
+              both.Items.Any(Function(i) i.RelativePath.Replace("\"c, "/"c) = "album/one.png") AndAlso
+              both.Items.Any(Function(i) i.RelativePath.Replace("\"c, "/"c) = "album (2)/two.png"),
+              $"({String.Join(",", both.Items.Select(Function(i) i.RelativePath))})")
+
+        ' 相対パスの「..」で出力先の外へ出ない
+        Dim evil As New ImageItem With {
+            .FullPath = Path.Combine(root, "a.png"),
+            .RelativePath = Path.Combine("..", "..", "evil.png")}
+        Dim resolved = ImageProcessor.ResolveOutputPath(
+            evil, outRoot, New ImageProcessOptions With {.Format = OutputFormat.Png})
+        Check("構造 出力先の外へ出ない",
+              Path.GetFullPath(resolved).StartsWith(
+                  Path.GetFullPath(outRoot) & Path.DirectorySeparatorChar,
+                  StringComparison.OrdinalIgnoreCase),
+              $"({resolved})")
     End Sub
 
     Private Sub WriteSamples(outputDir As String)
